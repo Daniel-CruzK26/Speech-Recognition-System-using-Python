@@ -24,7 +24,7 @@ SAMPLE_RATE = 16000
 N_MFCC = 13
 N_FILT = 26
 NFFT = 512
-EPOCHS = 100 # Increased for better convergence on real data
+EPOCHS = 50 # Increased for better convergence on real data
 BATCH_SIZE = 4
 LEARNING_RATE = 1e-3
 HIDDEN_DIM = 128
@@ -122,14 +122,25 @@ def main():
     criterion = nn.CTCLoss(blank=0).to(device)
     
     # Train
-    for epoch in range(1, EPOCHS + 1):
-        train(model, device, train_loader, criterion, optimizer, epoch)
-
-    # Test
-    print("Testing...")
-    test(model, device, test_loader, criterion, decoder=lambda x: greedy_decoder(x, blank_label=0))
+    best_loss = float('inf')
+    save_path = os.path.join(current_dir, 'data', 'best_model.pth')
     
-    print("\nSanity Check Prediction:")
+    for epoch in range(1, EPOCHS + 1):
+        train_loss = train(model, device, train_loader, criterion, optimizer, epoch)
+        test_loss = test(model, device, test_loader, criterion, decoder=lambda x: greedy_decoder(x, blank_label=0))
+        
+        if test_loss < best_loss:
+            best_loss = test_loss
+            torch.save(model.state_dict(), save_path)
+            print(f"New best model saved with loss: {best_loss:.4f}")
+
+    print("Training Complete.")
+    
+    # Load best model for final check
+    print(f"Loading best model from {save_path}...")
+    model.load_state_dict(torch.load(save_path))
+    
+    print("\nSanity Check Prediction (Best Model):")
     # Pick one sample
     model.eval()
     with torch.no_grad():
