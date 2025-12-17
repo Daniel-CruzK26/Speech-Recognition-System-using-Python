@@ -17,21 +17,22 @@ from model.net import SpeechRecognitionModel
 from model.decoder import greedy_decoder, int_to_text
 from model.trainer import train, test
 from evaluation.metrics import calculate_wer
+from preprocessing.dataset import CustomSpeechDataset
 
 # --- Configuration ---
 SAMPLE_RATE = 16000
 N_MFCC = 13
 N_FILT = 26
 NFFT = 512
-EPOCHS = 5
-BATCH_SIZE = 4 # Small batch size for demo
+EPOCHS = 100 # Increased for better convergence on real data
+BATCH_SIZE = 4
 LEARNING_RATE = 1e-3
 HIDDEN_DIM = 128
 N_LAYERS = 2
 DROPOUT = 0.1
 
-# Character Map
-CHARS = "abcdefghijklmnopqrstuvwxyz "
+# Character Map (Spanish Support)
+CHARS = "abcdefghijklmnopqrstuvwxyzáéíóúñ "
 CHAR_MAP = {c: i+1 for i, c in enumerate(CHARS)} # 0 is blank
 INT_MAP = {i+1: c for i, c in enumerate(CHARS)}
 INT_MAP[0] = "" # Blank
@@ -65,17 +66,6 @@ class DummySpeechDataset(Dataset):
         
         # Feature Extraction
         mfcc = extract_mfcc(signal, SAMPLE_RATE, num_ceps=N_MFCC, nfilt=N_FILT, NFFT=NFFT)
-        # MFCC shape: (Time, Feats)? 
-        # extract_mfcc returns (NumFrames, NumCeps) based on normal convention?
-        # Let's check mfcc.py implementation provided previously.
-        # It uses scipy.fftpack.dct with axis=1.
-        # fbank shape is (nfilt, frames). wait. 
-        # In mfcc.py:
-        # fbank = np.zeros((nfilt, int(np.floor(NFFT / 2 + 1)))) -> This is just the filter bank matrix, shape (26, 257)
-        # filter_banks = np.dot(pow_frames, fbank.T) -> pow_frames is (Frames, 257). fbank.T is (257, 26). Result (Frames, 26).
-        # mfcc = dct(..., axis=1) -> (Frames, 13)
-        # So shape is (Time, Feats).
-        
         mfcc = torch.FloatTensor(mfcc)
         
         # Label Transform
@@ -90,24 +80,11 @@ def collate_fn(batch):
     
     input_lengths = torch.LongTensor([s.size(0) for s in spectrograms])
     label_lengths = torch.LongTensor([len(l) for l in labels])
+
+    # Pad sequences to (Batch, Time, Feats)
+    spectrograms = pad_sequence(spectrograms, batch_first=True) 
     
-    # Pad sequences
-    spectrograms = pad_sequence(spectrograms, batch_first=True).transpose(1, 2) 
-    # Valid input for most CNNs/RNNs often expect (Batch, Channel/Feat, Time) or (Batch, Time, Feat)
-    # Our net expects (Batch, Time, Feats).
-    # pad_sequence returns (Batch, Time, Feats).
-    # Wait, lets check net.py.
-    # forward(self, x): x = self.layer_norm(x). layer_norm(n_feats).
-    # So net expects (Batch, Time, Feats).
-    
-    # My collate: pad_sequence default matches.
-    # But wait, looking at my code above: transpose(1, 2) makes it (Batch, Feats, Time).
-    # DELETE transpose if net expects (Batch, Time, Feats).
-    # Let's correct this.
-    
-    spectrograms = pad_sequence(spectrograms, batch_first=True) # (Batch, Time, Feats)
-    
-    labels = torch.cat(labels) # CTC Loss expects concatenated labels 
+    labels = torch.cat(labels) 
     
     return spectrograms, labels, input_lengths, label_lengths
 
@@ -115,9 +92,22 @@ def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
-    # Dataset
-    train_dataset = DummySpeechDataset(size=50)
-    test_dataset = DummySpeechDataset(size=10)
+    # --- Dataset Loading ---
+    data_path = os.path.join(current_dir, 'data', 'Audio')
+    if os.path.exists(data_path) and len(os.listdir(data_path)) > 0:
+        print(f"Loading real data from {data_path}...")
+        full_dataset = CustomSpeechDataset(data_path, CHAR_MAP, SAMPLE_RATE)
+        
+        # Simple split (80/20)
+        train_size = int(0.8 * len(full_dataset))
+        test_size = len(full_dataset) - train_size
+        train_dataset, test_dataset = torch.utils.data.random_split(full_dataset, [train_size, test_size])
+    else:
+        print("Real data directory 'data/Audio' not found or empty. Using DUMMY data for demo.")
+        train_dataset = DummySpeechDataset(size=50)
+        test_dataset = DummySpeechDataset(size=10)
+    
+    print(f"Train size: {len(train_dataset)}, Test size: {len(test_dataset)}")
     
     train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, collate_fn=collate_fn)
     test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_fn)
@@ -134,7 +124,7 @@ def main():
     # Train
     for epoch in range(1, EPOCHS + 1):
         train(model, device, train_loader, criterion, optimizer, epoch)
-        
+
     # Test
     print("Testing...")
     test(model, device, test_loader, criterion, decoder=lambda x: greedy_decoder(x, blank_label=0))
@@ -143,14 +133,19 @@ def main():
     # Pick one sample
     model.eval()
     with torch.no_grad():
-        inputs, targets, input_lens, target_lens = next(iter(test_loader))
-        inputs = inputs.to(device)
-        output = model(inputs)
-        decoded = greedy_decoder(output)
-        
-        print(f"Target len needed for comparison logic but simplified here.")
-        print(f"First Prediction Indices: {decoded[0]}")
-        print(f"As Text: '{int_to_text(decoded[0], INT_MAP)}'")
+        if len(test_loader) > 0:
+            inputs, targets, input_lens, target_lens = next(iter(test_loader))
+            inputs = inputs.to(device)
+            output = model(inputs) # (Batch, Time, Class)
+            
+            # Print Raw Indices for first item in batch
+            raw_indices = torch.argmax(output, dim=2)[0]
+            print(f"Raw Indices Sequence: {raw_indices.tolist()}")
+            
+            decoded = greedy_decoder(output)
+            
+            print(f"Reference: '{int_to_text(targets[:target_lens[0]].tolist(), INT_MAP)}'")
+            print(f"Prediction: '{int_to_text(decoded[0], INT_MAP)}'")
         
 if __name__ == "__main__":
     main()
