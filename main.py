@@ -24,7 +24,7 @@ SAMPLE_RATE = 16000
 N_MFCC = 13
 N_FILT = 26
 NFFT = 512
-EPOCHS = 50 # Increased for better convergence on real data
+EPOCHS = 100 # Increased for better convergence on real data
 BATCH_SIZE = 4
 LEARNING_RATE = 1e-3
 HIDDEN_DIM = 128
@@ -36,43 +36,6 @@ CHARS = "abcdefghijklmnopqrstuvwxyzáéíóúñ "
 CHAR_MAP = {c: i+1 for i, c in enumerate(CHARS)} # 0 is blank
 INT_MAP = {i+1: c for i, c in enumerate(CHARS)}
 INT_MAP[0] = "" # Blank
-
-# --- Dummy Dataset ---
-class DummySpeechDataset(Dataset):
-    def __init__(self, size=20):
-        self.size = size
-        self.data = []
-        for _ in range(size):
-            # Generate random "audio": sum of sines
-            duration = np.random.uniform(1.0, 3.0) # Seconds
-            t = np.linspace(0, duration, int(duration * SAMPLE_RATE))
-            freq = np.random.uniform(200, 800)
-            signal = np.sin(2 * np.pi * freq * t) + 0.1 * np.random.randn(len(t))
-            
-            # Generate random "text" label of length 5-10
-            label_len = np.random.randint(5, 10)
-            label = "".join([CHARS[np.random.randint(0, len(CHARS))] for _ in range(label_len)])
-            
-            self.data.append((signal.astype(np.float32), label))
-
-    def __len__(self):
-        return self.size
-
-    def __getitem__(self, idx):
-        signal, label = self.data[idx]
-        
-        # Preprocessing
-        signal = normalize_signal(signal)
-        
-        # Feature Extraction
-        mfcc = extract_mfcc(signal, SAMPLE_RATE, num_ceps=N_MFCC, nfilt=N_FILT, NFFT=NFFT)
-        mfcc = torch.FloatTensor(mfcc)
-        
-        # Label Transform
-        label_ind = [CHAR_MAP.get(c, 0) for c in label]
-        label_ind = torch.LongTensor(label_ind)
-        
-        return mfcc, label_ind
 
 def collate_fn(batch):
     spectrograms = [item[0] for item in batch]
@@ -102,15 +65,11 @@ def main():
         train_size = int(0.8 * len(full_dataset))
         test_size = len(full_dataset) - train_size
         train_dataset, test_dataset = torch.utils.data.random_split(full_dataset, [train_size, test_size])
-    else:
-        print("Real data directory 'data/Audio' not found or empty. Using DUMMY data for demo.")
-        train_dataset = DummySpeechDataset(size=50)
-        test_dataset = DummySpeechDataset(size=10)
     
     print(f"Train size: {len(train_dataset)}, Test size: {len(test_dataset)}")
     
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, collate_fn=collate_fn)
-    test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_fn)
+    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True, collate_fn=collate_fn, num_workers=4)
+    test_loader = DataLoader(test_dataset, batch_size=BATCH_SIZE, shuffle=False, collate_fn=collate_fn, num_workers=4)
     
     # Model
     model = SpeechRecognitionModel(
